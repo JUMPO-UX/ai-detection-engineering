@@ -82,8 +82,13 @@ def recommend(risk: int, ti_status: str) -> str:
     return "auto_close"
 
 
-def build_verdict(ip: str, entity: str, severity: str, api_key: str) -> Verdict:
-    data = query_threat_intel(ip, api_key) if api_key else {}
+def build_verdict(ip: str, entity: str, severity: str, api_key: str,
+                  mock_score: Optional[int] = None) -> Verdict:
+    if mock_score is not None:
+        # Demo/testing only: simulate a threat-intel response without an API call.
+        data = {"abuseConfidenceScore": mock_score, "totalReports": 42, "countryCode": "RU"}
+    else:
+        data = query_threat_intel(ip, api_key) if api_key else {}
     ti_status = "ok" if data else "unknown"
     abuse_score = data.get("abuseConfidenceScore")
     risk = compute_risk(abuse_score, severity)
@@ -106,13 +111,17 @@ def main() -> int:
     parser.add_argument("--severity", default="medium",
                         choices=list(SEVERITY_WEIGHT.keys()),
                         help="Severity emitted by the detection rule")
+    parser.add_argument("--mock-abuse-score", type=int, default=None,
+                        help="Demo only: simulate a threat-intel abuse score (0-100) "
+                             "without calling the API.")
     args = parser.parse_args()
 
     api_key = os.environ.get("TI_API_KEY", "")
-    if not api_key:
+    if not api_key and args.mock_abuse_score is None:
         print("[warn] TI_API_KEY not set — running in degraded (no-TI) mode.", file=sys.stderr)
 
-    verdict = build_verdict(args.ip, args.entity, args.severity, api_key)
+    verdict = build_verdict(args.ip, args.entity, args.severity, api_key,
+                            mock_score=args.mock_abuse_score)
     print(json.dumps(asdict(verdict), indent=2))
     # Non-zero exit when human action is required — handy for playbook branching.
     return 0 if verdict.recommendation == "auto_close" else 1

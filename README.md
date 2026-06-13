@@ -63,7 +63,18 @@ Design choices common to all three:
 ```bash
 export TI_API_KEY="..."        # never hard-code secrets
 python enrich_alert.py --ip 203.0.113.10 --entity api_key_4f3a --severity high
+
+# No API key handy? Demo the full decision logic with a simulated TI score:
+python enrich_alert.py --ip 203.0.113.10 --entity api_key_4f3a --severity high --mock-abuse-score 90
 ```
+
+Decision logic (severity fused with external reputation):
+
+| Input | Risk score | Recommendation |
+|-------|-----------|----------------|
+| low severity + clean IP (abuse 5) | 8 | `auto_close` |
+| high severity + malicious IP (abuse 90) | 72 | `triage` |
+| critical severity + no threat intel | 75 | `triage` (never auto-act on blind data) |
 
 The goal is the JD's exact phrasing: *"interact with security APIs, enrich alert context,
 and streamline response workflows."*
