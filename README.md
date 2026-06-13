@@ -1,0 +1,102 @@
+# Detecting Abuse of an AI/LLM Platform — Detection Engineering Sample
+
+**Author:** Muhammad — SOC / Detection & Response Engineer
+**Context:** Self-initiated sample built to illustrate how I would approach detection
+engineering for an AI-native company (inference APIs, GPU compute, model weights).
+**Stack illustrated:** Splunk SPL detections · MITRE ATT&CK + MITRE ATLAS mapping ·
+Python alert-enrichment automation (designed to be called from Cortex XSOAR).
+
+> This is a *demonstration* artifact, not production code. Data sources, field names and
+> thresholds are illustrative and would be calibrated against a real environment and its
+> baselines.
+
+---
+
+## 1. Why this threat model
+
+A classic enterprise SOC defends mail, endpoints and AD. An **AI company** has the same
+surface **plus** three high-value, AI-specific targets:
+
+| Asset | What an attacker wants | Business impact |
+|-------|------------------------|-----------------|
+| **Inference / API gateway** | Steal or abuse API keys to run free/abusive inference, or exfiltrate data through prompts | Cost, data leakage, reputation |
+| **GPU / training compute** | Pivot onto expensive compute, crypto-mining, lateral movement | Cost, integrity of training |
+| **Model weights / artifacts** | Exfiltrate proprietary models (the crown jewels) | Loss of core IP |
+
+"Treating security telemetry as the core of active defense" therefore means: centralize
+the logs of **these** systems, and build high-fidelity detections that move from alert to
+automated response. The three detections below target exactly those assets.
+
+---
+
+## 2. Detections (Splunk SPL)
+
+Each rule is written to be **high-fidelity** (designed to minimize alert fatigue) and is
+mapped to **MITRE ATT&CK** and, for the AI-specific case, **MITRE ATLAS**.
+
+| # | Detection | File | ATT&CK / ATLAS |
+|---|-----------|------|----------------|
+| 1 | LLM API key abuse / inference-based exfiltration | `detections/llm_api_key_abuse.spl` | T1078 Valid Accounts · T1567 Exfiltration Over Web |
+| 2 | Prompt-injection / jailbreak attempts at scale | `detections/prompt_injection_attempts.spl` | ATLAS AML.T0051 LLM Prompt Injection |
+| 3 | Lateral movement on GPU/compute nodes | `detections/compute_lateral_movement.spl` | T1021 Remote Services · T1078.003 |
+
+Design choices common to all three:
+- **Baseline-aware**: compare against a per-entity baseline (summary index / lookup) rather
+  than a static threshold, to keep false positives low.
+- **Entity-centric**: pivot on the meaningful identity (API key, principal, host) so the
+  analyst gets context, not just a line.
+- **Response-ready**: every alert emits the fields the enrichment script and the XSOAR
+  playbook need (`entity`, `src_ip`, `severity`).
+
+---
+
+## 3. Automated enrichment (Python)
+
+`enrich_alert.py` is the kind of automation I built around security APIs in my SOC work
+(previously orchestrated via **Cortex XSOAR** playbooks). Given an alert indicator it:
+
+1. enriches the source IP against a threat-intel API,
+2. computes a simple risk score,
+3. returns a normalized JSON verdict ready to be posted back to the SIEM/SOAR to
+   **auto-triage** or **auto-contain**.
+
+```bash
+export TI_API_KEY="..."        # never hard-code secrets
+python enrich_alert.py --ip 203.0.113.10 --entity api_key_4f3a --severity high
+```
+
+The goal is the JD's exact phrasing: *"interact with security APIs, enrich alert context,
+and streamline response workflows."*
+
+---
+
+## 4. How it fits together (alert → response)
+
+```
+ AI platform logs ──► Splunk (centralized telemetry)
+        │                     │
+        │             high-fidelity SPL detection
+        │                     ▼
+        │              alert (entity, src_ip)
+        │                     │
+        │                     ▼
+        └──────────►  Cortex XSOAR playbook ──► enrich_alert.py
+                                                     │
+                                  verdict (risk score, TI context)
+                                                     ▼
+                              auto-triage  /  isolate (EDR)  /  notify
+```
+
+---
+
+## 5. What I would do next in a real environment
+
+- Calibrate every threshold against 30–90 days of real baselines.
+- Convert these into **detection-as-code** (version-controlled, peer-reviewed, CI-tested).
+- Add coverage for **model-weights exfiltration** from object storage (T1530 / T1567).
+- Track detection quality with metrics: precision, MTTD, MTTR, % auto-resolved.
+
+---
+
+*Built as a conversation starter on how to defend an AI ecosystem. Happy to walk through
+the reasoning, the trade-offs, and how I'd adapt it to a specific stack.*

@@ -1,0 +1,35 @@
+/*
+  Detection 1 — LLM API key abuse / inference-based data exfiltration
+  --------------------------------------------------------------------
+  Idea  : A stolen or leaked inference API key is used to run abusive
+          inference or to exfiltrate data through massive output volume,
+          often from new networks/geographies.
+  ATT&CK: T1078 Valid Accounts, T1567 Exfiltration Over Web Service
+  Source: inference API gateway access logs (index=inference_gw)
+  Note  : Baseline is read from a 7-day summary lookup (api_key_baseline)
+          so we alert on deviation from each key's own normal, not on a
+          one-size-fits-all threshold. Fields are illustrative.
+*/
+
+index=inference_gw sourcetype=api:access earliest=-1h
+| stats sum(tokens_out) as tokens_out,
+        count as requests,
+        dc(src_asn) as distinct_asn,
+        values(src_country) as countries
+        by api_key_id
+
+| lookup api_key_baseline api_key_id
+        OUTPUT avg_tokens_out as base_tokens, stdev_tokens_out as base_stdev,
+               usual_country as base_country
+
+| eval base_stdev = if(isnull(base_stdev) OR base_stdev<1, 1, base_stdev)
+| eval z_score = round((tokens_out - base_tokens) / base_stdev, 2)
+
+| eval new_geo = if(isnull(base_country) OR like(countries, "%".base_country."%"), 0, 1)
+
+| where z_score > 4 OR distinct_asn >= 3 OR (new_geo=1 AND z_score > 2)
+
+| eval severity = case(z_score > 8, "critical", z_score > 4, "high", true(), "medium")
+| eval entity = api_key_id, technique = "T1078,T1567"
+| table _time, entity, tokens_out, z_score, requests, distinct_asn, countries, new_geo, severity, technique
+| sort - z_score

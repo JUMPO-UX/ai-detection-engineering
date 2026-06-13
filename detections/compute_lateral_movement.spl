@@ -1,0 +1,33 @@
+/*
+  Detection 3 — Lateral movement on GPU / training compute nodes
+  --------------------------------------------------------------
+  Idea  : An attacker who lands a foothold pivots toward expensive GPU
+          compute. Tell-tale signs: a service account used interactively,
+          off-hours logins, or a host reaching a node it never talks to.
+  ATT&CK: T1021 Remote Services, T1078.003 Valid Accounts: Local Accounts
+  Source: auth logs from compute fleet (index=compute_auth) — SSH/Kerberos.
+  Note  : Uses a known-good host-pair lookup to surface only *new* movement.
+*/
+
+index=compute_auth sourcetype=linux:auth action=success earliest=-1h
+        (node_role="gpu" OR node_role="training")
+
+| eval hour = strftime(_time, "%H")
+| eval off_hours = if(hour >= 20 OR hour <= 6, 1, 0)
+| eval svc_interactive = if(match(user, "^svc[-_]") AND session_type="interactive", 1, 0)
+
+| lookup known_host_pairs src_host dest_host OUTPUT seen as pair_seen
+| eval new_pair = if(isnull(pair_seen), 1, 0)
+
+| where svc_interactive = 1 OR new_pair = 1 OR (off_hours = 1 AND user_priv="root")
+
+| stats values(auth_method) as auth_methods,
+        count as logins, min(_time) as first_seen
+        by user, src_host, dest_host, new_pair, svc_interactive, off_hours
+
+| eval severity = case(svc_interactive=1 AND new_pair=1, "critical",
+                       svc_interactive=1 OR new_pair=1, "high", true(), "medium")
+| eval entity = user, technique = "T1021,T1078.003"
+| convert ctime(first_seen)
+| table entity, src_host, dest_host, auth_methods, logins, new_pair, svc_interactive, off_hours, first_seen, severity, technique
+| sort - severity

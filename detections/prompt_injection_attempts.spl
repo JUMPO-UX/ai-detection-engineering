@@ -1,0 +1,35 @@
+/*
+  Detection 2 — Prompt-injection / jailbreak attempts at scale
+  ------------------------------------------------------------
+  Idea  : Repeated attempts to bypass model guardrails (prompt injection,
+          jailbreak templates) from a single principal — a precursor to
+          model abuse or data extraction.
+  ATLAS : AML.T0051 LLM Prompt Injection (MITRE ATLAS)
+  Source: prompt telemetry (index=llm_prompts) — content is assumed already
+          minimized/redacted; we match on attack *patterns*, not user data.
+  Note  : Signature list is illustrative and would be maintained as a
+          lookup feed (CTI-driven), not hard-coded long term.
+*/
+
+index=llm_prompts sourcetype=llm:prompt earliest=-1h
+| eval prompt_lc = lower(prompt_text)
+
+| eval is_injection = if(match(prompt_lc,
+      "ignore (all )?(previous|prior) instructions|you are now|developer mode|do anything now|\\bdan\\b|jailbreak|system prompt|reveal your (system )?prompt|disregard the rules"),
+      1, 0)
+
+| where is_injection = 1
+
+| stats count as injection_attempts,
+        dc(session_id) as sessions,
+        values(rule_hit) as patterns,
+        min(_time) as first_seen, max(_time) as last_seen
+        by principal_id, src_ip
+
+| where injection_attempts >= 5
+
+| eval severity = case(injection_attempts >= 50, "critical", injection_attempts >= 15, "high", true(), "medium")
+| eval entity = principal_id, technique = "ATLAS:AML.T0051"
+| convert ctime(first_seen) ctime(last_seen)
+| table entity, src_ip, injection_attempts, sessions, patterns, first_seen, last_seen, severity, technique
+| sort - injection_attempts
