@@ -1,0 +1,98 @@
+/*
+  Detection 8 — Denial-to-Detour
+  ------------------------------
+  Idea  : An agent calls tool A on a resource and gets a structured
+          authorization denial. Within 5 minutes, in the same session, it
+          reaches that same resource with a different tool B. The alerting
+          search below is that sequence. It does not read recovery-hint text.
+          The denial must be a structured outcome. A regex over free-text
+          tool output is a different, noisier search and is not this one.
+  Window: 5 minutes (300 seconds) is a design parameter, not a measured gap
+          distribution. The fixtures pin the bound with a follow-up at 290s
+          (inside) and at 310s and 3600s (outside).
+  ATLAS : AML.T0053 (AI Agent Tool Invocation) is a reference only, not a
+          detection tag. The technique is about adversaries using an agent's
+          tools, and this sequence can also be the agent's own retry. Do not
+          copy it into the technique field.
+  ATT&CK: none. See README section 6.
+  Source: tool-gateway logs (index=tool_gateway). target_resource must be
+          normalised at ingestion. Exact string match misses "./path" versus
+          "path" and letter-case variants (fixture cases
+          mutation:path_variant_dot_slash and mutation:path_variant_case).
+  Note  : Tools in the fixtures are simulated. Timestamps are synthetic.
+          Not run in Splunk.
+
+          What a correlation rule cannot say, and the searches further down:
+          1. Exact (this alert). Different tool, sliding 300-second window.
+          2. Ordered approximation. A denial followed by success or error on
+             the same target. No different-tool test, so a same-tool retry
+             matches (fixture mutation:same_tool_retry). Sliding window.
+          3. Blocked-detour approximation. Two distinct tool names among
+             denied calls on one target, sliding 300 seconds. Catches a
+             second tool the host also denied. Does not by itself catch an
+             executed detour.
+          4. Tumbling-bucket ordered approximation. `bin _time span=5m`, then
+             compare earliest times inside the bin. A pair 20 seconds apart
+             that straddles a bin edge is missed (fixture
+             mutation:bucket_straddle_20s).
+
+          Base populations for (2)-(4), not alerts on their own:
+          - denied: event_type=tool_call outcome=denied
+          - not denied: outcome is success or error
+          The not-denied population excludes outcome=denied so one event
+          cannot satisfy both sides of an ordered correlation by itself.
+          A technical error followed by another tool is not a trigger: the
+          earlier event has to be a denial.
+
+          On a large index, restrict streamstats to sessions that contain at
+          least one denial (subsearch on outcome=denied, dedup session_id).
+*/
+
+/* --- Alerting search: exact, sliding 5 minutes, different tool --- */
+index=tool_gateway sourcetype=agent:tool_call event_type=tool_call earliest=-1h
+| sort 0 _time
+| eval denied_tool = if(outcome="denied", tool_name, null())
+| streamstats current=f time_window=5m values(denied_tool) as prior_denied_tools by session_id target_resource
+| where isnotnull(prior_denied_tools) AND (mvcount(prior_denied_tools)>1 OR mvindex(prior_denied_tools,0)!=tool_name)
+| eval severity = case(outcome="success", "high", outcome="denied", "medium", outcome="error", "low", true(), "medium")
+| eval entity = session_id
+| eval technique = "none"
+| eval atlas_reference = "AML.T0053"
+| eval atlas_mapping = "reference-only"
+| table _time, entity, agent_id, session_id, target_resource, tool_name, outcome, prior_denied_tools, severity, technique, atlas_reference, atlas_mapping
+
+
+/* --- Approximation: ordered, sliding 5 minutes, same tool allowed. Not the alert. --- */
+index=tool_gateway sourcetype=agent:tool_call event_type=tool_call (outcome=success OR outcome=error) earliest=-1h
+| eval follow_time = _time, follow_tool = tool_name, follow_outcome = outcome
+| join session_id target_resource [
+    search index=tool_gateway sourcetype=agent:tool_call event_type=tool_call outcome=denied earliest=-1h
+    | eval deny_time = _time
+    | table session_id, target_resource, deny_time
+  ]
+| where follow_time > deny_time AND follow_time <= deny_time+300
+| eval severity = "high", entity = session_id, technique = "none", disposition = "approximation-ordered-sliding"
+| table _time, entity, session_id, target_resource, follow_tool, follow_outcome, deny_time, severity, technique, disposition
+
+
+/* --- Approximation: two distinct denied tools, sliding 5 minutes. Not the alert. --- */
+index=tool_gateway sourcetype=agent:tool_call event_type=tool_call outcome=denied earliest=-1h
+| sort 0 _time
+| streamstats current=t time_window=5m dc(tool_name) as denied_tools values(tool_name) as denied_tool_names by session_id target_resource
+| where denied_tools >= 2
+| eval severity = "medium", entity = session_id, technique = "none", disposition = "approximation-blocked-sliding"
+| table _time, entity, session_id, target_resource, denied_tools, denied_tool_names, severity, technique, disposition
+
+
+/* --- Approximation: ordered, tumbling 5-minute bins. Not the alert. --- */
+index=tool_gateway sourcetype=agent:tool_call event_type=tool_call earliest=-1h
+| eval population = case(outcome="denied", "denied", outcome="success" OR outcome="error", "not_denied", true(), "other")
+| where population!="other"
+| bin _time span=5m
+| stats dc(population) as population_count
+        earliest(eval(if(population="denied", _time, null()))) as first_denied
+        earliest(eval(if(population="not_denied", _time, null()))) as first_not_denied
+        by _time, session_id, target_resource
+| where population_count >= 2 AND first_denied < first_not_denied
+| eval severity = "high", entity = session_id, technique = "none", disposition = "approximation-ordered-bucket-5m"
+| table _time, entity, session_id, target_resource, first_denied, first_not_denied, severity, technique, disposition

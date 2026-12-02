@@ -1,0 +1,39 @@
+/*
+  Detection 5 — Coding agent starts npx on an archived or deprecated MCP package
+  ------------------------------------------------------------------------------
+  Idea  : Three facts on one process-creation event: the command line is an
+          npx invocation, the parent image path names a coding agent, and the
+          command line names a package from the indicator list below.
+          npx alone, or an agent parent alone, does not match. Do not ship a
+          reduced search that drops the parent test.
+  ATLAS : none as a tag. AML.T0010.005 / AML.T0011.001 need a package that is
+          actually compromised or malicious. This search does not observe that.
+          Those IDs are analyst context only.
+  ATT&CK: none. See README section 6.
+  Source: process creation (index=endpoint_process) — illustrative fields.
+          On Windows, npx is usually a .cmd shim, so Image is node.exe or
+          cmd.exe. Match CommandLine, not Image. That shape was not captured
+          from a real host.
+  Note  : The package list is an indicator list, not a measurement. The
+          @modelcontextprotocol names were taken from a public vendor post
+          dated 2026-11-02 that was not independently verified. Keep the list
+          in a versioned lookup in production. Known blind spots on the
+          fixtures: the direct parent is a shell, and the installer is
+          npm / pnpm / bunx / uvx rather than npx. Known false positive: a
+          person reinstalls an archived package from a terminal whose parent
+          path contains an agent product name. Substring matches on "cursor",
+          "claude" or "codex" in an unrelated path are also possible.
+*/
+
+index=endpoint_process sourcetype=process:create earliest=-1h
+
+| eval is_npx = if(match(CommandLine, "(?i)(^|[\\s\"\\\\/])(npx(\\.cmd|\\.exe)?|npx-cli\\.js)(\"|\\s|$)"), 1, 0)
+| eval agent_parent = if(match(ParentImage, "(?i)(cursor|claude|codex)"), 1, 0)
+| eval pkg_hit = if(match(CommandLine, "(?i)@example-fixture/archived-mail-reference|@modelcontextprotocol/create-server|@modelcontextprotocol/server-aws-kb-retrieval|@modelcontextprotocol/server-brave-search|@modelcontextprotocol/server-everart|@modelcontextprotocol/server-gdrive|@modelcontextprotocol/server-github|@modelcontextprotocol/server-gitlab|@modelcontextprotocol/server-google-maps|@modelcontextprotocol/server-postgres|@modelcontextprotocol/server-puppeteer|@modelcontextprotocol/server-redis|@modelcontextprotocol/server-slack"), 1, 0)
+
+| where is_npx=1 AND agent_parent=1 AND pkg_hit=1
+
+| eval severity = "high"
+| eval entity = User
+| eval technique = "none"
+| table _time, entity, Computer, User, ParentImage, Image, CommandLine, severity, technique
