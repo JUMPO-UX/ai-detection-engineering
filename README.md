@@ -40,6 +40,8 @@ mapped to **MITRE ATT&CK** and, for the AI-specific case, **MITRE ATLAS**.
 | 2 | Prompt-injection / jailbreak attempts at scale | `detections/prompt_injection_attempts.spl` | ATLAS AML.T0051 LLM Prompt Injection |
 | 3 | Lateral movement on GPU/compute nodes | `detections/compute_lateral_movement.spl` | T1021 Remote Services · T1078.003 |
 
+Five detections for coding agents and MCP gateways are in [section 6](#6-ai-agents-and-mcp).
+
 Design choices common to all three:
 - **Baseline-aware**: compare against a per-entity baseline (summary index / lookup) rather
   than a static threshold, to keep false positives low.
@@ -111,3 +113,104 @@ and streamline response workflows."*
 
 *Built as a conversation starter on how to defend an AI ecosystem. Happy to walk through
 the reasoning, the trade-offs, and how I'd adapt it to a specific stack.*
+
+---
+
+## 6. AI agents and MCP
+
+Coding agents install tools, call them, and read untrusted tool output. The five
+searches below sit on that path. They use the same SPL shape as section 2
+(illustrative index and sourcetype names, an `entity` and a `severity` an
+enrichment playbook can consume). This repo has no Sigma rules, so these are
+hand-written SPL rather than a Sigma package. Denial-to-Detour is one alerting
+search plus the base populations and approximations a correlation rule would
+need, because a correlation cannot say "different tool" and a tumbling time
+bin is not a sliding window.
+
+| # | Detection | File | ATT&CK / ATLAS |
+|---|-----------|------|----------------|
+| 4 | MCP tool definition changed after approval | `detections/mcp_tool_definition_drift.spl` | ATLAS AML.T0110.000, AML.T0109 (conditional) |
+| 5 | Coding agent starts npx on an archived or deprecated MCP package | `detections/mcp_archived_package_agent_install.spl` | none |
+| 6 | npx process started (telemetry, not an alert) | `detections/npx_process_telemetry.spl` | none |
+| 7 | Prompt-injection guard flagged untrusted content | `detections/content_guard_injection_flag.spl` | ATLAS AML.T0051.001 |
+| 8 | Denial-to-Detour | `detections/denial_to_detour.spl` | AML.T0053 reference only |
+
+Mapping follows the same bar as section 2: a tag is present only when the event
+is that technique. No ATT&CK tag is set on these five. The IDs below were
+checked against the technique text and left off the `technique` field:
+
+- **T1195.001** and **T1105** on the npx install search. An archived package
+  install is an exposure. It is not evidence the dependency was manipulated
+  before the consumer received it, and an npx fetch is ordinary.
+- **T1195.002** and **T1554** on tool-definition drift. The event is a metadata
+  digest change, not evidence that software was compromised and not a modified
+  host binary.
+- **T1059** and **T1566** on the guard flag. No command interpreter ran, and
+  nothing in the event is a phish.
+- **T1548** and **T1562** on Denial-to-Detour. A later call with a different
+  tool is not privilege escalation and not defense impairment.
+
+ATLAS tags that are set:
+
+- **AML.T0110.000** and **AML.T0109** on detection 4, marked `conditional`.
+  The digest covers the model-visible definition, and a change after approval
+  is what a pushed update looks like. The search cannot say the change is hostile.
+- **AML.T0051.001** on detection 7. The flag is instruction-bearing text in a
+  data channel the agent reads. It records the guard's heuristic, not a
+  confirmed injection.
+
+**AML.T0053** is named in detection 8 as `atlas_reference` only. The technique
+is about an adversary using an agent's tools, and this sequence can also be
+the agent retrying on its own. **AML.T0010.005** and **AML.T0011.001** are
+analyst context for detection 5, not tags: they require a compromised or
+malicious package, which the search does not observe.
+
+### How the tests work
+
+Fixtures live in `tests/fixtures/ai_agents_mcp/` (`labels.jsonl` plus one JSON
+Lines file per log source). There are **349 labelled cases**. Each case has an
+`expect_fire` map. The suite asserts **893 expect_fire** comparisons: for every
+case and every key, the reference evaluation equals the label.
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+GitHub Actions (`.github/workflows/detections.yml`) runs that command. The
+reference in `tests/ai_agent_eval.py` is a transcription of the SPL conditions.
+It is a fixture check. It is not a detection-performance measurement, and it
+was not run in Splunk.
+
+`known_gap`, `benign_known_fp`, `other_adversarial` and `boundary_negative`
+are asserted as labelled. A known gap stays a gap (`expect_fire` false while
+`should_alert` is true). A known false positive stays a fire (`expect_fire`
+true while `should_alert` is false). `other_adversarial` cases are not
+prompt-injection cases; `should_alert` is null and `expect_fire` still has to
+match. `boundary_negative` cases sit outside the 5-minute window or on a
+different target, and every `expect_fire` key is false.
+
+Labelled known gaps:
+
+- `agent_archived_shell_parent` — the actor is an agent, the direct parent is a shell
+- `agent_npm_install_archived` — `npm install`, not npx
+- `rua-exfil-url` — the guard set only URL or policy-record markers, which detection 7 does not match
+- `mutation:path_variant_dot_slash` and `mutation:path_variant_case` — the target string is not normalised
+
+### Limits
+
+- The samples are synthetic logs generated from a personal test harness.
+  Hosts, paths, process images and timestamps are stand-ins.
+- Tool calls are simulated. The denial is scripted. The search keys on the
+  sequence, not on hint text.
+- Detection 7 is circular on these fixtures: the marker list and the cases
+  were produced together, so the assertions check that the search follows the
+  guard's codes. They are not a measurement of the guard.
+- The rule-1 fixture set is small (8 labelled cases).
+- The 5-minute window is a design parameter, not a measured distribution.
+- The SPL was not run in Splunk. Tumbling-bin behaviour is what a
+  `bin _time span=5m` conversion does; it was checked only in the Python
+  transcription.
+- The archived-package indicator list comes from a public post dated
+  2026-11-02 that was not independently verified. Treat it as a lookup to
+  maintain, not as a fact about those packages' current status.
+- npx command-line shapes were not captured from real hosts.

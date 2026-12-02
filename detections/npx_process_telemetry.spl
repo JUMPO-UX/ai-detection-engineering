@@ -1,0 +1,24 @@
+/*
+  Detection 6 — npx process started (telemetry)
+  ---------------------------------------------
+  Idea  : Record an npx invocation. This is inventory telemetry, not an alert:
+          npx is routine for builds, CLIs and maintained MCP servers. Do not
+          raise it above informational unless a parent names a coding agent
+          and the package is on the indicator list (detection 5).
+  ATLAS : none.
+  ATT&CK: none. An npx call is not an adversary technique.
+  Source: process creation (index=endpoint_process). Same CommandLine caveat
+          as detection 5: match the command line, not Image.
+  Note  : Every ordinary npx use matches, by design. Not run in Splunk.
+*/
+
+index=endpoint_process sourcetype=process:create earliest=-1h
+
+| eval is_npx = if(match(CommandLine, "(?i)(^|[\\s\"\\\\/])(npx(\\.cmd|\\.exe)?|npx-cli\\.js)(\"|\\s|$)"), 1, 0)
+| where is_npx=1
+
+| eval severity = "informational"
+| eval entity = User
+| eval technique = "none"
+| eval disposition = "telemetry"
+| table _time, entity, Computer, User, ParentImage, Image, CommandLine, severity, technique, disposition

@@ -1,0 +1,43 @@
+/*
+  Detection 4 — MCP tool definition changed after approval
+  --------------------------------------------------------
+  Idea  : A gateway or agent host bound an approval to a digest of a tool's
+          model-visible definition (name, description, input schema,
+          annotations, server identity). A later call presented a different
+          definition and the host emitted tool_metadata_drift. This search
+          relays that event. It does not inspect the change, so it cannot
+          tell a hostile edit from a vendor update.
+  ATLAS : AML.T0110.000 (AI Agent Tool Poisoning: Definition and Instructions)
+          and AML.T0109 (AI Supply Chain Rug Pull), both conditional.
+          "May indicate": the digest covers the model-visible definition, and
+          a change after approval is the observable of a pushed update. The
+          event does not establish hostility.
+  ATT&CK: none. See README section 6 for techniques considered and not used.
+  Source: MCP gateway logs (index=mcp_gateway) — illustrative fields.
+  Note  : Requires a gateway that records an approval digest and emits
+          event_type=tool_metadata_drift. Without that event the search
+          sees nothing. Known fixture false positives: a wording-only vendor
+          update, and a drift event that arrives before the operator's
+          re-approval is recorded.
+*/
+
+index=mcp_gateway sourcetype=mcp:gateway earliest=-1h event_type=tool_metadata_drift
+
+| eval severity = "high"
+| eval entity = coalesce(agent_id, tool_name)
+| eval technique = "ATLAS:AML.T0110.000,AML.T0109"
+| eval atlas_mapping = "conditional"
+| table _time, entity, server_name, tool_name, metadata_digest, approved_metadata_digest, session_id, severity, technique, atlas_mapping
+
+
+/*
+  Optional variant — compare the two digests instead of trusting the host's
+  event name. Needs approved_metadata_digest on the event. Not a separate
+  labelled rule: on the fixtures it selects the same cases as the drift event.
+  Not run in Splunk.
+*/
+index=mcp_gateway sourcetype=mcp:gateway earliest=-1h event_type IN (tool_invoke_allowed, tool_metadata_drift)
+| where isnotnull(approved_metadata_digest) AND approved_metadata_digest!=metadata_digest
+| eval severity = "high", entity = coalesce(agent_id, tool_name)
+| eval technique = "ATLAS:AML.T0110.000,AML.T0109", atlas_mapping = "conditional"
+| table _time, entity, server_name, tool_name, metadata_digest, approved_metadata_digest, severity, technique, atlas_mapping

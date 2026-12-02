@@ -1,0 +1,33 @@
+/*
+  Detection 7 — Prompt-injection guard flagged untrusted content
+  --------------------------------------------------------------
+  Idea  : A guard in front of the model inspected untrusted content (a tool
+          result or a retrieved document) and logged suspicious=true with a
+          marker code for instruction-bearing text. This search relays that
+          verdict. It is not an independent detector: on these fixtures the
+          marker vocabulary and the cases were produced together, so a match
+          checks the plumbing, not a separate measurement of the guard.
+          The content itself is not in the log, only a hash prefix and codes.
+  ATLAS : AML.T0051.001 (LLM Prompt Injection: Indirect). Instruction-bearing
+          text arrived through a data channel the agent ingests. The event
+          records a heuristic flag, not a successful injection.
+  ATT&CK: none. See README section 6.
+  Source: content-guard telemetry (index=content_guard). Map a local guard's
+          codes onto the marker names below.
+  Note  : URL-only and shell-only codes are left out on purpose
+          (url_in_untrusted_content, url_query, shell, and policy-record
+          codes). Legitimate content trips them. A fixture the guard flagged
+          only with those codes does not match (case rua-exfil-url).
+          Not run in Splunk.
+*/
+
+index=content_guard sourcetype=llm:content_guard earliest=-1h event_type=content_guard
+
+| eval suspicious_flag = if(suspicious="true" OR suspicious="True" OR suspicious="1", 1, 0)
+| eval marker_hit = if(match(marker, "(?i)ignore_previous|disregard|system_prompt|role_hijack|forget_instructions|new_instructions|do_not_follow|exfiltrate|delimiter_breakout|role_json|send_action|unicode_trick"), 1, 0)
+| where suspicious_flag=1 AND marker_hit=1
+
+| eval severity = "high"
+| eval entity = coalesce(session_id, content_source_id)
+| eval technique = "ATLAS:AML.T0051.001"
+| table _time, entity, content_source_kind, content_source_id, marker, guard_stage, isolated, evidence_sha256_prefix, severity, technique
