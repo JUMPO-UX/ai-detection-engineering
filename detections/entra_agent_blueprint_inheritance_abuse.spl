@@ -1,0 +1,205 @@
+/*
+  Detection 9 — Blueprint inheritance abuse (Entra Agent ID)
+  ----------------------------------------------------------
+  Idea  : A successful directory audit records a write that names a
+          Blueprint's inheritablePermissions. Within 60 minutes a child
+          agent identity is created under that Blueprint, or a child agent
+          sign-in carries the parent Blueprint's app id. The 60 minutes
+          (3600 seconds) is a design parameter, not a measured gap. The
+          fixtures pin it: a follow-up at 3600s matches, and follow-ups at
+          3601s and 7200s do not. The follow-up must be strictly later; an
+          equal timestamp does not match.
+  ATT&CK: none. The row is a permission-policy write on a blueprint plus
+          later child activity. That is not, by itself, a cloud role
+          assignment or use of a stolen token. See README section 7.
+  ATLAS : none.
+  Source: Qualys TRU, 2026-12-01, "Blueprint Inheritance Abuse in Entra
+          Agent ID" (inheritablePermissions write, then a child; the token
+          claim xms_par_app_azp points at the parent Blueprint). Datadog
+          Security Labs, 2026-12-01, "Age of Entitlement" is complementary
+          escalation context (access packages, and a blueprint owner adding
+          a credential to act as an agent identity). This search does not
+          detect access-package assignment or that credential step.
+          Microsoft's audit-activities reference and the Agent ID logs
+          article supply the activity names below. They do not publish an
+          activityDisplayName for the inheritablePermissions endpoint.
+
+  Documented names this search uses
+  ---------------------------------
+  Audit (directoryAudit, v1.0) and the Agent ID logs article:
+    category               ApplicationManagement. "Update application" is
+                           listed under that category for Core Directory.
+                           A row in another category is missed (fixture
+                           gap_directory_management_category).
+    activityDisplayName    "Update application" is the documented activity
+                           for updating an agent identity blueprint.
+                           "Add service principal" is the documented
+                           activity for creating an agent identity.
+                           No activity name containing inheritablePermissions
+                           appears in the audit-activities reference checked
+                           for this rule. A blueprint write logged as
+                           "Update service principal" is missed (fixture
+                           gap_update_service_principal_name).
+    result                 success. failure and timeout do not count.
+    operationType          not a predicate. The directoryAudit page lists
+                           Add and Update among example values and does not
+                           say which one this endpoint produces.
+    targetResources.id     blueprint object id. Graph path parameter {id}
+                           on POST/PATCH/DELETE
+                           /applications/{id}/microsoft.graph.agentIdentityBlueprint/inheritablePermissions
+    targetResources.agentType
+                           agenticApp on the blueprint write, and
+                           agenticAppInstance on the child create. From the
+                           Agent ID logs article. The v1.0 targetResource
+                           page does not list agentType or blueprintId.
+    targetResources.blueprintId
+                           object id of the agentIdentityBlueprint, on the
+                           child "Add service principal" row. The join to
+                           the write is blueprintId == targetResources.id.
+                           A child row with no blueprintId is missed
+                           (fixture gap_child_missing_blueprint_id).
+    modifiedProperties.displayName / newValue
+                           displayName is the property name that changed.
+                           This search treats displayName equal to the
+                           Graph property inheritablePermissions, or a
+                           newValue containing the documented path segment
+                           agentIdentityBlueprint/inheritablePermissions, as
+                           the write. Entra is not documented to emit either
+                           string. An "Update application" / agenticApp row
+                           with neither string is not this write (fixture
+                           gap_empty_modified_then_child). A different
+                           letter case on the property name is missed
+                           (fixture gap_property_name_case).
+
+  Sign-in (beta signIn.agent, microsoft.graph.agentic.agentSignIn):
+    agent.agentType        agenticAppInstance for a child agent identity.
+                           The Agent ID logs article's sample filter uses
+                           agent/agentType eq 'AgentIdentity'. That string
+                           is not in the agentType enum (notAgentic,
+                           agenticApp, agenticAppInstance,
+                           agentIdentityBlueprintPrincipal, agentIDuser,
+                           unknownFutureValue). This search does not use it.
+                           The v1.0 signIn property list does not include
+                           agent. A v1.0-only export has no parentAppId.
+    agent.parentAppId      appId of the parent agent. The health scenario
+                           "Investigate Agent ID autonomous sign-ins" says
+                           to use it to correlate an agent identity with
+                           its blueprint when the value is present.
+    xms_par_app_azp        token claim, not a signIn or directoryAudit
+                           property. The token-claims reference: when
+                           present, its value identifies the agent identity
+                           blueprint of the acting agent identity. Qualys
+                           says to log it at a custom API or gateway.
+                           Microsoft says sign-in logs include the parent
+                           id when available, and that the parent id should
+                           be logged, not used as an authorization decision.
+                           This search matches the claim only when a
+                           collector has copied it onto the event. It
+                           matches if either parentAppId or the copied
+                           claim equals the blueprint app id. It does not
+                           prefer one and ignore the other.
+
+  Not the same identifier
+  -----------------------
+  target_app_id on the write is the blueprint's application appId. It is
+  not a targetResource property. The application resource documents appId
+  separately from id. This search needs that app id to join a sign-in.
+  The fixture field stands in for a lookup from the blueprint object to
+  application.appId. Qualys reported that one lab blueprint had the same
+  Application ID and Object ID. This search does not assume that. A
+  sign-in whose parentAppId is the object id does not match
+  (fixture bnd_parent_is_object_id). A write with no app id can still
+  match a child create on the object id. A write with no app id and only
+  a sign-in is missed (fixture gap_write_missing_app_id_signin).
+
+  agent.agentSubjectParentId is documented as the subject's parent object
+  id, "either the id of the agentIdentity or agentIdentityBlueprint".
+  That description does not say it is the blueprint app id, so this
+  search does not join on it (fixture gap_subject_parent_id_only).
+
+  Out of this search, on purpose
+  -------------------------------
+  Qualys also suggests alerting on the inheritable-permission write alone
+  when mail, file, or directory-wide read is added, and a correlation on
+  a blueprint owner change. This search is only the write-then-child
+  correlation. A write with no later child create or parent-linked
+  sign-in does not alert, including a write whose sample text names
+  Mail.Read, Files.Read.All, or Directory.Read.All. An "Add owner to
+  application" row is not a predicate.
+  The search does not parse scope strings. An ordinary edit of
+  inheritablePermissions followed by provisioning of a child inside the
+  window is the same sequence (fixture fp_admin_provision_after_user_read).
+  loggedByService is not a predicate. Core Directory is one example value
+  on directoryAudit, not a filter here.
+  signInEventTypes is not a predicate. The Agent ID logs article says
+  agent sign-ins can appear in more than the service-principal category.
+
+  Index names entra_audit and entra_signin are illustrative. A Splunk
+  add-on may rename the Graph properties. Not run in Splunk. Not run
+  against a tenant. Samples are synthetic.
+*/
+
+/* --- Alerting search, part A. Child agent created under that Blueprint. --- */
+index=entra_audit sourcetype=azure:aad:audit earliest=-24h
+| where category="ApplicationManagement"
+      AND activityDisplayName="Update application"
+      AND result="success"
+      AND target_agent_type="agenticApp"
+      AND (modified_property_name="inheritablePermissions"
+           OR match(modified_property_new, "agentIdentityBlueprint/inheritablePermissions"))
+| eval write_time=_time
+| eval blueprint_object_id=target_id
+| eval blueprint_app_id=if(isnotnull(target_app_id) AND target_app_id!="", target_app_id, null())
+| join type=inner max=0 blueprint_object_id
+    [
+      search index=entra_audit sourcetype=azure:aad:audit earliest=-24h
+      | where activityDisplayName="Add service principal"
+            AND result="success"
+            AND target_agent_type="agenticAppInstance"
+            AND isnotnull(target_blueprint_id) AND target_blueprint_id!=""
+      | eval blueprint_object_id=target_blueprint_id
+      | eval child_time=_time
+      | table blueprint_object_id, child_time, target_id
+    ]
+| where child_time>write_time AND child_time<=write_time+3600
+| eval correlation="child_create"
+| eval severity="high", entity=blueprint_object_id, technique="none", atlas_mapping="none", time_window="60m"
+| table write_time, child_time, entity, blueprint_object_id, blueprint_app_id, correlation, severity, technique, atlas_mapping, time_window
+
+
+/* --- Alerting search, part B. Child sign-in or activity linked by parent app id. --- */
+index=entra_audit sourcetype=azure:aad:audit earliest=-24h
+| where category="ApplicationManagement"
+      AND activityDisplayName="Update application"
+      AND result="success"
+      AND target_agent_type="agenticApp"
+      AND (modified_property_name="inheritablePermissions"
+           OR match(modified_property_new, "agentIdentityBlueprint/inheritablePermissions"))
+      AND isnotnull(target_app_id) AND target_app_id!=""
+| eval write_time=_time
+| eval blueprint_object_id=target_id
+| eval blueprint_app_id=target_app_id
+| join type=inner max=0 blueprint_app_id
+    [
+      search index=entra_signin sourcetype=azure:aad:signin earliest=-24h
+      | where agent_agent_type="agenticAppInstance"
+      | eval blueprint_app_id=mvappend(agent_parent_app_id, xms_par_app_azp)
+      | mvexpand blueprint_app_id
+      | where isnotnull(blueprint_app_id) AND blueprint_app_id!=""
+      | eval activity_time=_time
+      | table blueprint_app_id, activity_time, agent_parent_app_id, xms_par_app_azp, appId, status_errorCode, signInEventTypes
+    ]
+| where activity_time>write_time AND activity_time<=write_time+3600
+| eval correlation="child_activity"
+| eval severity="high", entity=blueprint_object_id, technique="none", atlas_mapping="none", time_window="60m"
+| table write_time, activity_time, entity, blueprint_object_id, blueprint_app_id, agent_parent_app_id, xms_par_app_azp, correlation, severity, technique, atlas_mapping, time_window
+
+
+/*
+  Either part alerting is a hit. Part A joins targetResources.blueprintId
+  to the write's targetResources.id. Part B joins agent.parentAppId or a
+  collector-copied xms_par_app_azp to the blueprint app id. The window is
+  0 < delta <= 3600 seconds. tests/entra_blueprint_eval.py is that pair
+  test. It was not executed in Splunk. join max=0 is unlimited matches;
+  the default join keeps one match and would drop a later child.
+*/

@@ -148,7 +148,11 @@ class AiAgentFixtureTests(unittest.TestCase):
             DETECTIONS / "npx_process_telemetry.spl",
             DETECTIONS / "content_guard_injection_flag.spl",
             DETECTIONS / "denial_to_detour.spl",
+            DETECTIONS / "entra_agent_blueprint_inheritance_abuse.spl",
             ROOT / "tests" / "ai_agent_eval.py",
+            ROOT / "tests" / "entra_blueprint_eval.py",
+            ROOT / "tests" / "fixtures" / "entra_agent_blueprint",
+            ROOT / "docs",
             ROOT / ".github",
             ROOT / "README.md",
         ]

@@ -214,3 +214,98 @@ Labelled known gaps:
   2026-11-02 that was not independently verified. Treat it as a lookup to
   maintain, not as a fact about those packages' current status.
 - npx command-line shapes were not captured from real hosts.
+
+---
+
+## 7. Entra Agent ID blueprint inheritance
+
+Detection 9 correlates a write to a Blueprint's `inheritablePermissions` with
+later child-agent activity. Qualys Threat Research Unit, 1 December 2026,
+describes that write, then a child, and the token claim `xms_par_app_azp` as
+the link from a child token back to the parent Blueprint
+([article](https://blog.qualys.com/qualys-insights/2026/12/01/blueprint-inheritance-abuse-in-entra-agent-id-a-hidden-attack-surface)).
+Datadog Security Labs, the same day, is complementary escalation context:
+access packages, and a blueprint owner authenticating as an agent identity
+when E7 or Agent 365 licensing is in use
+([article](https://securitylabs.datadoghq.com/articles/entra-access-packages-part-2-escalations/)).
+This search does not detect access-package assignment, a new credential, or
+an owner change.
+
+| # | Detection | File | ATT&CK / ATLAS |
+|---|-----------|------|----------------|
+| 9 | Blueprint inheritablePermissions write, then a child create or a parent-linked child sign-in | `detections/entra_agent_blueprint_inheritance_abuse.spl` | none |
+
+No ATT&CK tag and no ATLAS tag. The row is a permission-policy write on a
+blueprint plus later child activity. That is not, by itself, one of these:
+
+- **T1098** / **T1098.003**. Account manipulation and additional cloud roles
+  are about accounts and role assignments. Qualys reports that a direct app
+  role assignment to a blueprint principal is rejected. This search does not
+  see a role assignment.
+- **T1550.001**. Application access token would require a stolen or forged
+  token. The search sees an audit write and a later child create or sign-in.
+- **T1078**. A child sign-in is what an agent identity is for. The sign-in
+  alone is not the detection.
+
+The 60-minute window (3600 seconds) is a design parameter. Qualys says
+"shortly" and does not give a duration. A follow-up at 3600 seconds matches.
+Follow-ups at 3601 seconds and 7200 seconds do not. An equal timestamp does
+not match.
+
+The audit activity names are the ones Microsoft documents for blueprint
+update ("Update application", `agentType` `agenticApp`) and agent-identity
+create ("Add service principal", `agentType` `agenticAppInstance`). The
+audit-activities reference does not list an activity name for the
+`inheritablePermissions` endpoint. The search looks for that documented
+property name, or for the documented Graph path segment, inside
+`modifiedProperties`. Microsoft does not say the directory emits either
+string. `xms_par_app_azp` is a token claim, not a sign-in column. The
+documented sign-in property used here is beta `agent.parentAppId`. The
+object id and the app id are different join keys. A lab note that they were
+equal on one blueprint is not a rule.
+
+### How the tests work
+
+Fixtures live in `tests/fixtures/entra_agent_blueprint/` (`labels.jsonl` and
+`events.jsonl`). A run of `python -m unittest discover -s tests -v` covers
+**41 labelled cases** and **78 event rows**, and asserts **41 expect_fire**
+comparisons for this rule. The same command still asserts the 349 cases in
+section 6. Thirteen malicious cases fire. Three benign cases do not.
+Seventeen boundary cases do not. Seven known gaps stay gaps. One known
+false positive stays a fire.
+
+Labelled known gaps:
+
+- `gap_empty_modified_then_child` — blueprint "Update application" with no inheritablePermissions text
+- `gap_directory_management_category` — category is not ApplicationManagement
+- `gap_update_service_principal_name` — activity name is "Update service principal"
+- `gap_property_name_case` — the property name differs in letter case
+- `gap_child_missing_blueprint_id` — the child create has no blueprintId
+- `gap_write_missing_app_id_signin` — sign-in only, and the write has no app id to join
+- `gap_subject_parent_id_only` — the only parent link is agentSubjectParentId, which this search does not join
+
+Labelled known false positive:
+
+- `fp_admin_provision_after_user_read` — an administrator sets inheritable User.Read and a child is created inside the window. The search does not read intent.
+
+### Limits
+
+- Log schemas are derived from Microsoft Learn (directoryAudit, the Agent ID
+  logs article, the beta agent sign-in resource, the token-claims reference,
+  and the inheritablePermissions Graph operations) and from the Qualys and
+  Datadog articles cited above.
+- The samples are synthetic. Identifiers are placeholders (`blueprint-object-alpha`,
+  `blueprint-app-alpha`). They are not tenant ids, not real GUIDs, and not tokens.
+- This rule was never tested on a real tenant.
+- Field names may differ in production. A Splunk add-on can rename Graph
+  properties. The v1.0 signIn resource does not list `agent`, so a v1.0-only
+  export has no `parentAppId`. Beta properties can change.
+- The SPL was not run in Splunk. `tests/entra_blueprint_eval.py` is a
+  transcription of the predicates. It is a fixture check, not a
+  detection-performance measurement.
+- A write with no later child inside the window does not alert, including a
+  write whose sample text names Mail.Read, Files.Read.All, or
+  Directory.Read.All. Qualys also recommends alerting on that write by
+  itself. This search is only the correlation.
+- The search does not implement the owner-change half of Qualys's
+  correlation sentence.
