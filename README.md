@@ -121,8 +121,10 @@ the reasoning, the trade-offs, and how I'd adapt it to a specific stack.*
 Coding agents install tools, call them, and read untrusted tool output. The five
 searches below sit on that path. They use the same SPL shape as section 2
 (illustrative index and sourcetype names, an `entity` and a `severity` an
-enrichment playbook can consume). This repo has no Sigma rules, so these are
-hand-written SPL rather than a Sigma package. Denial-to-Detour is one alerting
+enrichment playbook can consume). These five are hand-written SPL. Section 8
+is the first detection in this repo with Sigma rules; its alerting search is
+still hand-written where the Sigma conversion does not express the join.
+Denial-to-Detour is one alerting
 search plus the base populations and approximations a correlation rule would
 need, because a correlation cannot say "different tool" and a tumbling time
 bin is not a sliding window.
@@ -309,3 +311,159 @@ Labelled known false positive:
   itself. This search is only the correlation.
 - The search does not implement the owner-change half of Qualys's
   correlation sentence.
+
+---
+
+## 8. Entra device registration after device-code phishing
+
+Detection 10 hunts a successful Entra device registration whose display name
+matches the pattern Huntress published, and a second path that does not need
+that name: the same user signed in to the Microsoft Authentication Broker
+application with a `python-requests` user-agent, then the device was
+registered. Huntress, 3 December 2026, "M365 Device Code Phishing Campaign
+Leads to Hundreds of Rogue Entra ID Registrations" (Andrea Hatcher, Matt
+Poto, Andrew Schwartz)
+([article](https://www.huntress.com/blog/device-code-phishing-m365-registrations)).
+
+The article's key takeaways say: "In November 2026, we observed 468 rogue device registrations tied to this campaign, across 326 identities in 305 organizations." The IOC table gives the device-name pattern
+`^MH-[0-9A-F]{16}$`. An example name in the article is `MH-51FB898341CEA47A`.
+The fixtures do not reuse campaign device names.
+
+| # | Detection | File | ATT&CK / ATLAS |
+|---|-----------|------|----------------|
+| 10 | Add device or Register device named `MH-` plus 16 uppercase hex, or the same registration after a Broker `python-requests` sign-in | `detections/entra_mh_device_registration.spl` | T1098.005 |
+
+**T1098.005** is set because the alerting audit activity is a device
+registration (`Add device` or `Register device`). That is the procedure.
+
+**T1528** is not set. A sign-in to the Broker application shows the
+application and, when the field is present, the protocol. It does not show
+that an application access token was stolen. Huntress maps T1528 to the
+victim approving the device-code prompt. This search does not see that prompt.
+
+**T1566** is not set. Huntress maps phishing to an Adobe-protected NDA lure.
+Nothing in the audit row or the sign-in row is that lure.
+
+**T1550.001** is not set. Huntress maps it to redeeming a stolen token and
+using the Primary Refresh Token. This search does not see a token.
+
+The article says a device registered to a compromised account gets a Primary
+Refresh Token that keeps working after a password reset, because Microsoft
+invalidates a PRT on a password change only when the token was obtained with
+the password, and here it comes from a phished token. The article says the
+device has to be deleted. That is why the registration matters. It is not a
+separate predicate.
+
+### What the article says, and what it does not
+
+Confirmed in the article:
+
+- Device names `MH-` followed by 16 uppercase hex characters, and the IOC
+  regex above.
+- 468 rogue device registrations in November 2026, across 326 identities in 305 organizations.
+- The actor appears to be leveraging the ROADtools public toolkit to register devices. The article
+  says build `10.0.19041.928` is the default hardcoded in ROADtools, and that
+  ROADtools registers devices with user-agent
+  `Dsreg/10.0 (Windows 10.0.19041.928)`.
+- Scripted sign-ins identify themselves as `python-requests/2.32.5`. The
+  non-interactive logs in the intrusion the article walks through show
+  `python-requests` setting the stage for device registration. The MITRE
+  table says those requests were against the Device Registration Service.
+- The sign-ins in this campaign came via the Microsoft Authentication
+  Broker application. The article cites `AADSTS50199` on the interactive
+  Broker attempts.
+- A PRT from this path survives a password reset, in the words quoted above.
+
+Not in the article, so not stated as article facts:
+
+- The article does not say that python-requests was the user-agent on the
+  Broker sign-in. The Broker attempts it describes are the interactive ones.
+  `python-requests` is a later, separate sign-in. Requiring both filters on
+  one sign-in is this rule's correlation path, not a quote.
+- The article does not name the audit `activityDisplayName`. `Add device` and
+  `Register device` are the activity names on Microsoft Learn's
+  audit-activities reference, both under category Device. The Device
+  Registration Service section of that page lists `Register device` and does
+  not list `Add device`. The article says the devices were joined to Entra
+  ID and does not say which activity string the tenant logged.
+- The article does not name `authenticationProtocol` or the value
+  `deviceCode`. Those are on the beta `signIn` resource and on the Azure
+  Monitor `SigninLogs` table. The v1.0 `signIn` property list does not
+  include `authenticationProtocol` or `userAgent`.
+- The article does not give a duration between the Broker sign-in and the
+  registration. It says the token was redeemed immediately. The 1800 seconds
+  (30 minutes) in the search are a design parameter. A follow-up at 1800
+  seconds matches. Follow-ups at 1801 seconds and 7200 seconds do not. An
+  equal timestamp does not match. The name path does not use the window.
+
+The Authentication Broker application id used here is
+`29d9ed98-a469-4536-ade2-f981bc1d605e`, the `clientId` the Entra
+SSO-extension article prints for the Microsoft Authentication Broker
+service. One sentence on that page drops the final character. A connector
+script on Microsoft Learn lists the same full id and says the ids are for
+reference. The first-party service-principal table checked for this rule
+does not list the application. The id is a published first-party client id,
+not a tenant object id.
+
+### How the tests work
+
+Sigma rules for the two selections are `sigma/entra_mh_device_name_registration.yml`
+and `sigma/entra_broker_python_requests_signin.yml`. The alerting SPL is
+hand-written. pysigma 2.4.0 with pysigma-backend-splunk 3.1.0, and no field
+pipeline, converts each Sigma rule to one Splunk search. That conversion
+does not emit the join. The Sigma sign-in rule requires `deviceCode`. The
+SPL also matches when `authenticationProtocol` is missing. Those library
+versions are the ones the workflow installs and the test asserts.
+
+Fixtures live in `tests/fixtures/entra_device_registration/` (`labels.jsonl`
+and `events.jsonl`). A run of `python -m unittest discover -s tests -v`
+covers **54 labelled cases** and **87 event rows**, and asserts **54 expect_fire**
+comparisons for this rule. The same command still asserts the
+349 cases in section 6 and the 41 cases in section 7. Thirteen malicious
+cases fire. Four benign cases do not. Twenty-eight boundary cases do not.
+Seven known gaps stay gaps. Two known false positives stay fires.
+
+Labelled known gaps:
+
+- `gap_category_not_device` — category is not Device
+- `gap_target_type_not_device` — target type is not Device
+- `gap_split_sequence` — Broker sign-in with a browser user-agent, `python-requests` on a different app, and a device name that does not match
+- `gap_missing_user_id` — the registration has no user id, so the sign-in cannot be joined
+- `gap_dsreg_user_agent` — user-agent is the ROADtools `Dsreg/10.0 (Windows 10.0.19041.928)` string from the article
+- `gap_python_httpx_user_agent` — user-agent is `python-httpx`, which the article lists separately
+- `gap_signin_error_code_absent` — the sign-in has no status error code
+
+Labelled known false positives:
+
+- `fp_lab_device_campaign_name` — a device whose display name matches, with no sign-in. The search does not read intent.
+- `fp_ua_contains_python_requests_text` — the user-agent contains the text `python-requests` and is not the library's own string.
+
+### Limits
+
+- Log schemas come from Microsoft Learn (the audit-activities reference,
+  `directoryAudit`, `targetResource`, `userIdentity`, v1.0 and beta `signIn`,
+  `signInStatus`, the Azure Monitor `SigninLogs` table, and the
+  SSO-extension article's Broker `clientId`) and from the Huntress article
+  cited above.
+- The samples are synthetic. Identifiers are placeholders
+  (`user-object-alpha`, `MH-AAAAAAAAAAAAAAAA`, `DESKTOP-ABCD1234`). They are
+  not tenant ids, not a customer's object ids, and not tokens. The Broker
+  value is the published client id above.
+- This rule was never run on a real tenant.
+- The SPL was not run in Splunk. `tests/entra_device_registration_eval.py`
+  is a transcription of the predicates. It is a fixture check, not a
+  detection-performance measurement.
+- Field names may differ in production. A Splunk add-on can rename Graph
+  properties. A v1.0-only sign-in export has no `userAgent` and no
+  `authenticationProtocol`, so the sign-in half does not match those rows.
+  The name half uses the audit log and does not need those fields.
+- The attacker naming pattern is trivially changeable. Lowercase hex, a
+  different length, and any other prefix do not match the name path. The
+  article's own regex is uppercase.
+- `SigninLogs.ResultType` says 0 indicates success. The Graph `signInStatus`
+  page describes `errorCode` as a failure code and does not itself say that
+  0 means success. The search uses 0 because of the `ResultType` sentence.
+- The article's Windows build and its statement that the devices had no
+  hardware identifiers are not predicates. `directoryAudit.additionalDetails`
+  is a key/value collection, and the activities reference does not name a
+  key for either fact.

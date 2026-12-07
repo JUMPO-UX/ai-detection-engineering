@@ -1,0 +1,36 @@
+title: Entra device registration named MH- plus 16 uppercase hex
+id: 00000000-0000-4000-8000-000000000010
+status: experimental
+description: >
+  Successful directory audit "Add device" or "Register device" whose target
+  display name matches the Huntress device-name pattern ^MH-[0-9A-F]{16}$.
+  The rule id is a placeholder, not an Entra object id. This is one selection.
+  The alerting search is the hand-written SPL, which also has a sign-in join
+  this rule does not express.
+references:
+  - https://www.huntress.com/blog/device-code-phishing-m365-registrations
+  - https://learn.microsoft.com/en-us/entra/identity/monitoring-health/reference-audit-activities
+  - https://learn.microsoft.com/en-us/graph/api/resources/directoryaudit?view=graph-rest-1.0
+  - https://learn.microsoft.com/en-us/graph/api/resources/targetresource?view=graph-rest-1.0
+author: Muhammad
+date: 2026/12/07
+tags:
+  - attack.persistence
+  - attack.t1098.005
+logsource:
+  product: azure
+  service: auditlogs
+detection:
+  selection_activity:
+    category: Device
+    activityDisplayName:
+      - Add device
+      - Register device
+    result: success
+    target_type: Device
+  selection_name:
+    target_display_name|re: '^MH-[0-9A-F]{16}$'
+  condition: selection_activity and selection_name
+falsepositives:
+  - A device display name that matches this pattern and is not this campaign.
+level: high
