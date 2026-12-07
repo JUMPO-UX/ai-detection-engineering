@@ -1,0 +1,32 @@
+title: Sign-in to Microsoft Authentication Broker with python-requests
+id: 00000000-0000-4000-8000-000000000011
+status: experimental
+description: >
+  Sign-in whose appId is the Microsoft Authentication Broker clientId from
+  Microsoft Learn, whose userAgent contains python-requests, whose
+  authenticationProtocol is deviceCode, and whose status error code is 0.
+  The rule id is a placeholder, not an Entra object id. This selection does
+  not require a device registration and is not the alerting search. The
+  hand-written SPL joins it to a later Add device or Register device. That
+  SPL also treats a missing authenticationProtocol as a match. This rule
+  does not: Sigma here requires deviceCode.
+references:
+  - https://www.huntress.com/blog/device-code-phishing-m365-registrations
+  - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-mac-sso-extension-plugin
+  - https://learn.microsoft.com/en-us/graph/api/resources/signin?view=graph-rest-beta
+  - https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/signinlogs
+author: Muhammad
+date: 2026/12/07
+logsource:
+  product: azure
+  service: signinlogs
+detection:
+  selection:
+    appId: 29d9ed98-a469-4536-ade2-f981bc1d605e
+    userAgent|contains: python-requests
+    authenticationProtocol: deviceCode
+    status_errorCode: 0
+  condition: selection
+falsepositives:
+  - A python-requests client completing device-code sign-in to this first-party app without a following device registration.
+level: informational

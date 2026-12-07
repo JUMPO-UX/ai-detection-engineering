@@ -1,0 +1,211 @@
+/*
+  Detection 10 — Rogue Entra device registration after device-code phishing
+  -------------------------------------------------------------------------
+  Idea  : A successful directory audit records Add device or Register device
+          for a Device whose display name matches ^MH-[0-9A-F]{16}$.
+          Or, the same kind of registration is strictly later than a
+          sign-in to the Microsoft Authentication Broker app by the same
+          user, the user-agent contains python-requests, the sign-in
+          status error code is 0, and authenticationProtocol is deviceCode
+          or the property is absent. The gap must be at most 1800 seconds.
+          1800 seconds (30 minutes) is a design parameter. Huntress says
+          the token was redeemed immediately and does not give a duration.
+          The fixtures pin the edge: 1800 seconds matches, 1801 and 7200
+          do not. An equal timestamp does not match. earliest=-24h is the
+          search range, not that duration.
+  ATT&CK: T1098.005. The alerting audit activity is a device registration.
+          T1528 is not set. A Broker sign-in does not show that a token
+          was stolen. T1566 is not set. These events do not contain the
+          phishing lure.
+  ATLAS : none.
+  Source: Huntress, 2026-12-03, "M365 Device Code Phishing Campaign Leads
+          to Hundreds of Rogue Entra ID Registrations" (Andrea Hatcher,
+          Matt Poto, Andrew Schwartz). The IOC table gives the device-name
+          pattern ^MH-[0-9A-F]{16}$. The key takeaways say that in November
+          2026 Huntress observed 468 rogue device registrations tied to
+          this campaign, across 326 identities in 305 organizations. The
+          article says the actor appears to be using ROADtools to register
+          devices, and that ROADtools registers with user-agent
+          Dsreg/10.0 (Windows 10.0.19041.928). It describes python-requests
+          on scripted sign-ins, including python-requests/2.32.5, and says
+          those sign-ins set the stage for device registration. It says the
+          device-code sign-ins came via the Microsoft Authentication Broker
+          application. It does not say that python-requests was the
+          user-agent on the Broker sign-in. It does not name an audit
+          activityDisplayName. A registered device gets a Primary Refresh
+          Token that keeps working after a password reset, because
+          Microsoft invalidates a PRT on a password change only when the
+          token was obtained with the password, and here it comes from a
+          phished token. The article says the device has to be deleted.
+
+  Documented names this search uses
+  ---------------------------------
+  Audit (directoryAudit, v1.0) and the audit-activities reference:
+    category               Device. Add device and Register device are both
+                           listed under that category. The Device
+                           Registration Service section lists Register
+                           device and does not list Add device. A row in
+                           another category is missed (fixture
+                           gap_category_not_device).
+    activityDisplayName    "Add device" and "Register device". Update
+                           device, Unregister device, and Add registered
+                           owner to device do not count.
+    result                 success. failure, timeout, and
+                           unknownFutureValue do not count.
+    operationType          not a predicate. directoryAudit lists Add and
+                           Assign among example values and does not say
+                           which one these activities produce.
+    loggedByService        not a predicate. Core Directory is one example
+                           value, not a filter here.
+    targetResources.type   Device. directoryAudit says the target resource
+                           type can be Device. The targetResource page's
+                           examples are Application, Group,
+                           ServicePrincipal, and User, and do not include
+                           Device. A row whose type is not Device is missed
+                           (fixture gap_target_type_not_device).
+    targetResources.displayName
+                           the visible name of the target. This search
+                           treats that as the device name. The activities
+                           reference has no sample payload. The name must
+                           full-match ^MH-[0-9A-F]{16}$ for the name path.
+                           Lowercase, a shorter or longer suffix, and a
+                           trailing character do not match.
+    initiatedBy.user.id    userIdentity.id. The correlation joins this to
+                           signIn.userId. userIdentity says id is nullable
+                           and may be omitted. This search does not join on
+                           userPrincipalName. A registration with no user
+                           id can still match on the name. A registration
+                           that needs the sign-in and has no user id is
+                           missed (fixture gap_missing_user_id).
+
+  Sign-in:
+    appId                  29d9ed98-a469-4536-ade2-f981bc1d605e. The Entra
+                           SSO-extension article prints this clientId for
+                           the Microsoft Authentication Broker service.
+                           One sentence on that page drops the final
+                           character. The connector auth-script page lists
+                           the same full id and says those ids are for
+                           reference and should be checked if they change.
+                           The first-party service-principal table fetched
+                           for this rule does not list this application.
+                           appDisplayName is not a predicate.
+    userAgent              beta signIn and the SigninLogs UserAgent column.
+                           The v1.0 signIn property list does not include
+                           userAgent. This search matches the substring
+                           python-requests. Letter case must match. A
+                           user-agent that only contains the text still
+                           matches (fixture fp_ua_contains_python_requests_text).
+                           python-httpx does not (fixture
+                           gap_python_httpx_user_agent). The ROADtools
+                           registration user-agent from the article,
+                           Dsreg/10.0 (Windows 10.0.19041.928), does not
+                           (fixture gap_dsreg_user_agent).
+    authenticationProtocol beta signIn and the SigninLogs
+                           AuthenticationProtocol column. Both list
+                           deviceCode. The v1.0 signIn property list does
+                           not include authenticationProtocol. When the
+                           property is missing or empty, the sign-in can
+                           still qualify. When it is present, only
+                           deviceCode qualifies. oAuth2 and none do not.
+                           The Sigma sign-in rule requires deviceCode and
+                           does not implement the missing-property branch.
+    status.errorCode       flattened as status_errorCode. SigninLogs
+                           ResultType says 0 indicates success and other
+                           values are failures. The signInStatus page
+                           describes errorCode as a failure code and does
+                           not itself say that 0 means success. A missing
+                           code does not qualify (fixture
+                           gap_signin_error_code_absent). 50199 does not.
+                           Huntress cites AADSTS50199 on the interactive
+                           Broker attempts. Those rows are not this
+                           sign-in.
+    isInteractive          not a predicate. The article places
+                           python-requests on non-interactive logs. An
+                           interactive row with the same app, user-agent,
+                           and protocol still matches.
+
+  Not read, because the pages checked do not name the field
+  ---------------------------------------------------------
+  additionalDetails on directoryAudit is a keyValue collection. The
+  activities reference does not name a key for the Windows build or for
+  hardware identifiers. The article's build 10.0.19041.928 is not a
+  predicate. deviceDetail.displayName on the sign-in is not the audit
+  device name (fixture bnd_signin_device_detail_name).
+
+  Windows this search will not close
+  -----------------------------------
+  The article's analyzed intrusion splits the Broker sign-in and the
+  python-requests sign-in across two events, then registers a device.
+  This search requires the name pattern, or both filters on one sign-in
+  to the Broker app. The split sequence with a non-matching name does
+  not alert (fixture gap_split_sequence). The article does not say the
+  Broker sign-in used python-requests.
+
+  A display name of this shape alerts with no sign-in, including a lab
+  device that is not the campaign (fixture fp_lab_device_campaign_name).
+
+  Out of this search, on purpose
+  -------------------------------
+  The article also says to hunt the build, five datacenter IPs, and
+  other user-agents (node, python-httpx, Dsreg). Those are not
+  predicates. Password reset and device deletion are the response the
+  article describes. They are not a detection.
+
+  Index names entra_audit and entra_signin are illustrative. A Splunk
+  add-on may rename the Graph properties. Not run in Splunk. Not run
+  against a tenant. Samples are synthetic.
+
+  The Sigma rules in sigma/ are the two single-event selections.
+  pySigma's Splunk backend converts those selections. It does not emit
+  the join below. Part A is hand-written in the same shape as the other
+  searches in this repo (where and match). It is the same predicate as
+  the converted audit rule. Part B is hand-written. The conversion check
+  is tests/test_entra_device_registration.py. It was not a Splunk run.
+*/
+
+/* --- Alerting search, part A. Device name matches the Huntress pattern. --- */
+index=entra_audit sourcetype=azure:aad:audit earliest=-24h
+| where category="Device"
+      AND (activityDisplayName="Add device" OR activityDisplayName="Register device")
+      AND result="success"
+      AND target_type="Device"
+      AND match(target_display_name, "^MH-[0-9A-F]{16}$")
+| eval correlation="device_name"
+| eval severity="high", entity=target_display_name, technique="T1098.005", atlas_mapping="none", time_window="none"
+| table _time, entity, initiated_by_user_id, activityDisplayName, target_display_name, correlation, severity, technique, atlas_mapping, time_window
+
+
+/* --- Alerting search, part B. Same user, Broker + python-requests, then the registration. --- */
+index=entra_audit sourcetype=azure:aad:audit earliest=-24h
+| where category="Device"
+      AND (activityDisplayName="Add device" OR activityDisplayName="Register device")
+      AND result="success"
+      AND target_type="Device"
+      AND isnotnull(initiated_by_user_id) AND initiated_by_user_id!=""
+| eval register_time=_time
+| eval user_id=initiated_by_user_id
+| join type=inner max=0 user_id
+    [
+      search index=entra_signin sourcetype=azure:aad:signin earliest=-24h
+      | where appId="29d9ed98-a469-4536-ade2-f981bc1d605e"
+            AND match(userAgent, "python-requests")
+            AND status_errorCode=0
+            AND (authenticationProtocol="deviceCode" OR isnull(authenticationProtocol) OR authenticationProtocol="")
+      | eval user_id=userId
+      | eval signin_time=_time
+      | table user_id, signin_time, appId, userAgent, authenticationProtocol, status_errorCode
+    ]
+| where register_time>signin_time AND register_time<=signin_time+1800
+| eval correlation="broker_signin"
+| eval severity="high", entity=target_display_name, technique="T1098.005", atlas_mapping="none", time_window="30m"
+| table register_time, signin_time, entity, user_id, target_display_name, activityDisplayName, appId, userAgent, authenticationProtocol, correlation, severity, technique, atlas_mapping, time_window
+
+
+/*
+  Either part alerting is a hit. Part A does not need a sign-in. Part B
+  does not need the name pattern. The window is 0 < delta <= 1800 seconds
+  and applies only to part B. tests/entra_device_registration_eval.py is
+  that pair test. It was not executed in Splunk. join max=0 is unlimited
+  matches; the default join keeps one match and would drop a later
+  sign-in.
+*/
